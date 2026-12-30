@@ -7,6 +7,14 @@ use uuid::Uuid;
 
 use crate::save::{Color, UnrealType};
 
+// Wide strings use a negative count of UTF-16 units, not UTF-8 bytes.
+fn wide_string_size(string: &str) -> io::Result<i32> {
+    let units = string.encode_utf16().count() + 1; // include the u16 terminator
+    i32::try_from(units)
+        .map(|len| -len)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "string field too long"))
+}
+
 pub trait WriteExt: Write {
     fn write_string(&mut self, string: String) -> io::Result<()> {
         if string.is_empty() {
@@ -22,13 +30,11 @@ pub trait WriteExt: Write {
             self.write_u8(0)?; // write a null terminator
             Ok(())
         } else {
-            // write ucs-2: negative length
-            self.write_i32::<LittleEndian>(-(string.len() as i32))?;
+            self.write_i32::<LittleEndian>(wide_string_size(&string)?)?;
             string
                 .encode_utf16()
                 .try_for_each(|c| self.write_u16::<LittleEndian>(c))?;
-            self.write_u8(0)?; // write a null terminator
-            Ok(())
+            self.write_u16::<LittleEndian>(0)
         }
     }
 
@@ -104,11 +110,9 @@ pub trait BitWriteExt: BitWrite {
             self.write_bytes(&[0])?; // write a null terminator
             Ok(())
         } else {
-            // write ucs-2: negative length
-            self.write_i32(-(string.len() as i32))?;
+            self.write_i32(wide_string_size(&string)?)?;
             string.encode_utf16().try_for_each(|c| self.write_u16(c))?;
-            self.write_bytes(&[0])?; // write a null terminator
-            Ok(())
+            self.write_u16(0)
         }
     }
 
