@@ -22,6 +22,24 @@ fn too_long_string_error() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "string field too long")
 }
 
+// Negative lengths count UTF-16 code units, including the terminating zero.
+fn read_wide_string(size: i32, read: impl FnOnce(&mut [u16]) -> Result<()>) -> Result<String> {
+    let len = size.unsigned_abs() as usize;
+    if len > MAX_STRING_LEN {
+        return Err(too_long_string_error());
+    }
+    let mut chars = vec![0; len];
+    read(&mut chars)?;
+    if chars.pop() != Some(0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing UTF-16 string terminator",
+        ));
+    }
+    String::from_utf16(&chars)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-16 string data"))
+}
+
 pub trait ReadExt: Read {
     fn read_string(&mut self) -> Result<String> {
         match self.read_i32::<LittleEndian>()? {
@@ -38,28 +56,7 @@ pub trait ReadExt: Read {
                 String::from_utf8(chars)
                     .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid string data"))
             }
-            size if size < 0 => {
-                let size = -size;
-                match size % 2 {
-                    0 => {
-                        let len = size as usize / 2;
-                        if len > MAX_STRING_LEN {
-                            return Err(too_long_string_error());
-                        }
-                        let mut chars = vec![0; len];
-                        self.read_u16_into::<LittleEndian>(&mut chars)?;
-                        String::from_utf16(&chars).map_err(|_| {
-                            io::Error::new(io::ErrorKind::InvalidData, "invalid UCS-2 string data")
-                        })
-                    }
-                    1 => Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "invalid UCS-2 size",
-                    )),
-                    _ => unreachable!(),
-                }
-            }
-            _ => unreachable!(),
+            size => read_wide_string(size, |chars| self.read_u16_into::<LittleEndian>(chars)),
         }
     }
 
@@ -167,28 +164,7 @@ pub trait BitReadExt: BitRead {
                 String::from_utf8(chars)
                     .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid string data"))
             }
-            size if size < 0 => {
-                let size = -size * 2;
-                match size % 2 {
-                    0 => {
-                        let len = (size / 2) as usize;
-                        if len > MAX_STRING_LEN {
-                            return Err(too_long_string_error());
-                        }
-                        let mut chars = vec![0; len];
-                        self.read_u16_le_into(&mut chars)?;
-                        String::from_utf16(&chars).map_err(|_| {
-                            io::Error::new(io::ErrorKind::InvalidData, "invalid UCS-2 string data")
-                        })
-                    }
-                    1 => Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "invalid UCS-2 size",
-                    )),
-                    _ => unreachable!(),
-                }
-            }
-            _ => unreachable!(),
+            size => read_wide_string(size, |chars| self.read_u16_le_into(chars)),
         }
     }
 
